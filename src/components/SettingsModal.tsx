@@ -112,13 +112,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     prefix: string,
     rawCount: number,
     httpStatus?: number,
+    contentType?: string,
     apiError?: string,
     rawBody?: string
   ) => {
-    const statusText = typeof httpStatus === 'number' ? ` (HTTP ${httpStatus})` : '';
+    const metaParts: string[] = [];
+    if (typeof httpStatus === 'number') metaParts.push(`HTTP ${httpStatus}`);
+    if (contentType) metaParts.push(`Content-Type: ${contentType}`);
+    const metaText = metaParts.length > 0 ? ` (${metaParts.join(' | ')})` : '';
     const detail = apiError ? `: ${apiError}` : '';
     const body = rawBody ? `\n${rawBody}` : '';
-    return `${prefix}${rawCount} raw model${rawCount === 1 ? '' : 's'} returned${statusText}${detail}${body}`;
+    return `${prefix}${rawCount} raw model${rawCount === 1 ? '' : 's'} returned${metaText}${detail}${body}`;
   };
 
   const handleSave = async (provider: ProviderId) => {
@@ -130,7 +134,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setStatus(provider, { kind: 'loading', message: 'Saving and fetching live models...' });
     try {
       await onSaveKey(provider, key);
-      const { models, rawCount, httpStatus, apiError, rawBody } = await listProviderModelsWithMeta(provider, key);
+      const { models, rawCount, httpStatus, contentType, apiError, rawBody } =
+        await listProviderModelsWithMeta(provider, key);
       onModelsFetched(provider, models);
       if (models.length === 0) {
         setStatus(provider, {
@@ -139,6 +144,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             'Key saved, but 0 chat-capable models found — ',
             rawCount,
             httpStatus,
+            contentType,
             apiError,
             rawBody
           ),
@@ -173,6 +179,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             'Key responded, but 0 chat-capable models found — ',
             result.rawCount,
             result.httpStatus,
+            result.contentType,
             result.apiError,
             result.rawBody
           ),
@@ -196,7 +203,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (!key) return;
     setStatus(provider, { kind: 'loading', message: 'Refreshing models...' });
     try {
-      const { models, rawCount, httpStatus, apiError, rawBody } = await listProviderModelsWithMeta(provider, key);
+      const { models, rawCount, httpStatus, contentType, apiError, rawBody } =
+        await listProviderModelsWithMeta(provider, key);
       onModelsFetched(provider, models);
       if (models.length === 0) {
         setStatus(provider, {
@@ -205,6 +213,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             '0 chat-capable models found — ',
             rawCount,
             httpStatus,
+            contentType,
             apiError,
             rawBody
           ),
@@ -434,6 +443,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <p className="text-[11px] text-gray-500 leading-relaxed">
                   Used for Speech-to-Text and spoken replies when the selected model does not support Gemini Live.
                 </p>
+              </div>
+
+              <div className="pt-1 pb-2 text-center text-[11px] tracking-widest uppercase text-gray-600">
+                Build v2
               </div>
             </div>
           </motion.div>

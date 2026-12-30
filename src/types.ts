@@ -109,6 +109,7 @@ export interface ModelListResult {
   models: ModelInfo[];
   rawCount: number;
   httpStatus?: number;
+  contentType?: string;
   apiError?: string;
   rawBody?: string;
 }
@@ -118,6 +119,7 @@ export interface KeyTestResult {
   modelCount: number;
   rawCount: number;
   httpStatus?: number;
+  contentType?: string;
   apiError?: string;
   rawBody?: string;
 }

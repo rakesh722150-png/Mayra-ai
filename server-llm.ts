@@ -191,113 +191,6 @@ export function normalizeModelId(raw: string): string {
   return raw.trim().replace(/^models\//i, "").trim();
 }
 
-export function filterAndMapGeminiModels(rawModels: any[]): ServerModelInfo[] {
-  const seen = new Set<string>();
-  const models: ServerModelInfo[] = [];
-
-  for (const m of rawModels) {
-    if (!m || typeof m !== "object") continue;
-    const rawName = typeof m.name === "string" ? m.name : "";
-    if (!rawName) continue;
-    const id = normalizeModelId(rawName);
-    if (!isValidModelId(id) || seen.has(id)) continue;
-
-    const methods = Array.isArray(m.supportedGenerationMethods)
-      ? m.supportedGenerationMethods.filter((entry: unknown): entry is string => typeof entry === "string")
-      : [];
-    const supportsLive = methods.includes("bidiGenerateContent");
-    const supportsGenerate = methods.includes("generateContent");
-    if (!supportsLive && !supportsGenerate) continue;
-
-    const isTinyTextOnly = /gemma-\d+-(1b|2b)/i.test(id);
-    const isAudioOnly = /(native-audio|transcribe)/i.test(id) && !supportsLive;
-    const supportsVision = !isTinyTextOnly && !isAudioOnly && !/tts/i.test(id);
-
-    seen.add(id);
-    models.push({
-      id,
-      name: typeof m.displayName === "string" && m.displayName.trim() ? m.displayName.trim() : formatReadableName(id),
-      provider: "gemini",
-      supportsVision,
-      supportsLive,
-    });
-  }
-
-  return models.sort((a, b) => {
-    if (a.supportsLive !== b.supportsLive) return a.supportsLive ? -1 : 1;
-    return a.name.localeCompare(b.name);
-  });
-}
-
-export async function fetchGeminiModelsDirect(apiKey: string): Promise<FetchModelsResult> {
-  const collected: any[] = [];
-  const seenTokens = new Set<string>();
-  let pageToken = "";
-  let lastStatus = 200;
-  let lastBody = "";
-
-  for (let page = 0; page < 20; page++) {
-    const url = pageToken
-      ? `https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000&pageToken=${encodeURIComponent(pageToken)}`
-      : "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000";
-
-    // Send ONLY x-goog-api-key header (no Authorization header, never env key)
-    const headers: Record<string, string> = {
-      "x-goog-api-key": apiKey,
-    };
-
-    const result = await safeJsonFetch(url, { method: "GET", headers });
-    lastStatus = result.status;
-    const safeBody = redactSecret(result.rawText, apiKey).slice(0, 800);
-    lastBody = safeBody;
-
-    if (!result.ok) {
-      const normalized = normalizeProviderError(
-        "gemini",
-        result.status,
-        redactSecret(extractUpstreamErrorMessage(result.data), apiKey)
-      );
-      throw {
-        code: normalized.code,
-        status: result.status,
-        message: `${normalized.message} (HTTP ${result.status})`,
-        rawBody: safeBody || "(empty response body)",
-      };
-    }
-
-    if (!result.data || typeof result.data !== "object" || !Array.isArray(result.data.models)) {
-      throw {
-        code: "unknown",
-        status: result.status,
-        message: `Gemini API response is missing the "models" array (HTTP ${result.status}).`,
-        rawBody: safeBody || "(empty response body)",
-      };
-    }
-
-    collected.push(...result.data.models);
-
-    const nextToken =
-      typeof result.data.nextPageToken === "string" && result.data.nextPageToken.trim()
-        ? result.data.nextPageToken.trim()
-        : "";
-
-    if (nextToken && !seenTokens.has(nextToken)) {
-      seenTokens.add(nextToken);
-      pageToken = nextToken;
-    } else {
-      break;
-    }
-  }
-
-  const models = filterAndMapGeminiModels(collected);
-  return {
-    models,
-    rawCount: collected.length,
-    httpStatus: lastStatus,
-    ...(models.length === 0 ? { rawBody: lastBody || "(empty response body)" } : {}),
-  };
-}
-
 export function filterAndMapAnthropicModels(rawModels: any[]): ServerModelInfo[] {
   const seen = new Set<string>();
   const models: ServerModelInfo[] = [];
@@ -397,7 +290,11 @@ export async function fetchProviderModelsWithMeta(provider: ProviderId, apiKey: 
   let result: { ok: boolean; status: number; data: any; rawText: string };
 
   if (provider === "gemini") {
-    return fetchGeminiModelsDirect(apiKey);
+    throw {
+      code: "unknown",
+      status: 400,
+      message: "Gemini models are fetched directly from the browser.",
+    };
   }
 
   if (provider === "anthropic") {
