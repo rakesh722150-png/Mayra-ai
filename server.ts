@@ -1,5 +1,6 @@
 import express from "express";
 import path from "path";
+import fs from "fs";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, LiveServerMessage, Modality, Type } from "@google/genai";
 import { WebSocketServer } from "ws";
@@ -7,19 +8,35 @@ import dotenv from "dotenv";
 
 dotenv.config();
 
+let aiClient: GoogleGenAI | null = null;
+function getAIClient(): GoogleGenAI {
+  if (!aiClient) {
+    const apiKey = process.env.GEMINI_API_KEY || "";
+    aiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        }
+      }
+    });
+  }
+  return aiClient;
+}
+
 async function startServer() {
   const app = express();
   const PORT = 3000;
 
   app.use(express.json());
 
-  const ai = new GoogleGenAI({
-    apiKey: process.env.GEMINI_API_KEY,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      }
-    }
+  // API health checks FIRST (required for deployment health probes)
+  app.get("/api/health", (req, res) => {
+    res.json({ status: "ok" });
+  });
+
+  app.get("/health", (req, res) => {
+    res.json({ status: "ok" });
   });
 
   // Vite middleware for development
@@ -30,10 +47,21 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), 'dist');
+    // Determine production dist path safely (works in both ESM and CJS builds)
+    const candidateDistPath = path.join(process.cwd(), 'dist');
+    const distPath = fs.existsSync(path.join(candidateDistPath, 'index.html'))
+      ? candidateDistPath
+      : typeof __dirname !== 'undefined' && fs.existsSync(path.join(__dirname, 'index.html'))
+        ? __dirname
+        : candidateDistPath;
+
     app.use(express.static(distPath));
     app.get('*', (req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+      res.sendFile(path.join(distPath, 'index.html'), (err) => {
+        if (err && !res.headersSent) {
+          res.status(200).send("<!doctype html><html><body>Mayra AI Assistant is starting up...</body></html>");
+        }
+      });
     });
   }
 
@@ -41,11 +69,23 @@ async function startServer() {
     console.log(`Server running on http://localhost:${PORT}`);
   });
 
+  server.on("error", (err: any) => {
+    console.error("HTTP server error:", err);
+  });
+
   const wss = new WebSocketServer({ server, path: '/live' });
+
+  wss.on("error", (err) => {
+    console.error("WebSocket server error:", err);
+  });
 
   wss.on("connection", async (clientWs) => {
     let session: any;
     let isInitializing = false;
+
+    clientWs.on("error", (err) => {
+      console.warn("Client WebSocket error:", err.message);
+    });
     
     clientWs.on("message", async (data) => {
       try {
@@ -63,6 +103,7 @@ async function startServer() {
           }
 
           try {
+            const ai = getAIClient();
             session = await ai.live.connect({
               model: "gemini-3.1-flash-live-preview",
               config: {
@@ -101,8 +142,10 @@ async function startServer() {
                   if (message.toolCall?.functionCalls) {
                     message.toolCall.functionCalls.forEach((call: any) => {
                       if (call.name === 'open_website') {
-                        const args = call.args;
-                        clientWs.send(JSON.stringify({ type: 'open_website', url: args.url }));
+                        const args = call.args as { url?: string };
+                        if (args?.url) {
+                          clientWs.send(JSON.stringify({ type: 'open_website', url: args.url }));
+                        }
                         
                         // Send a response back to the model acknowledging the action
                         session?.sendToolResponse({
@@ -151,8 +194,17 @@ async function startServer() {
     });
     
     clientWs.on("close", () => {
-       // Cannot explicitly close session right now in SDK? (Need to check)
+       try {
+         session?.close?.();
+       } catch {
+         // ignore
+       }
     });
+  });
+
+  process.on("SIGTERM", () => {
+    console.log("SIGTERM received, gracefully shutting down server...");
+    server.close();
   });
 }
 

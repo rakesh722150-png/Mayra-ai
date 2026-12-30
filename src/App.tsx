@@ -1,7 +1,9 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Mic, Loader2, Volume2, Sparkles, Power, MessageSquareText, X, Heart } from 'lucide-react';
+import { Mic, Loader2, Volume2, Sparkles, Power, MessageSquareText, X, Heart, Monitor, Video } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Message } from './types';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 function pcmToBase64(pcmData: Float32Array): string {
   const buffer = new ArrayBuffer(pcmData.length * 2);
@@ -31,6 +33,7 @@ export default function App() {
     return [];
   });
   const [showTranscript, setShowTranscript] = useState(false);
+  const [videoSource, setVideoSource] = useState<'camera' | 'screen'>('camera');
   
   const wsRef = useRef<WebSocket | null>(null);
   const inputAudioCtxRef = useRef<AudioContext | null>(null);
@@ -154,9 +157,21 @@ export default function App() {
 
       let stream: MediaStream;
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: { facingMode: 'user' } });
+        if (videoSource === 'screen') {
+          const displayStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+          const tracks = [...displayStream.getVideoTracks()];
+          try {
+            const audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            tracks.push(...audioStream.getAudioTracks());
+          } catch (audioErr) {
+            console.warn("Microphone not available alongside screen share", audioErr);
+          }
+          stream = new MediaStream(tracks);
+        } else {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: { facingMode: 'user' } });
+        }
       } catch (err) {
-        console.warn("Camera permission denied or not available. Falling back to audio only.", err);
+        console.warn("Video permission denied or not available. Falling back to audio only.", err);
         try {
           stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         } catch (audioErr) {
@@ -366,7 +381,26 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#050505] flex flex-col items-center justify-center font-sans text-white overflow-hidden relative">
-      <div className="absolute top-6 right-6 z-20">
+      <div className="absolute top-6 left-6 z-20">
+        <button
+          onClick={() => {
+             if (isActive) stopSession();
+             setVideoSource(videoSource === 'camera' ? 'screen' : 'camera');
+          }}
+          className={`p-3 rounded-full border transition-colors shadow-lg flex items-center justify-center gap-2 ${
+            videoSource === 'screen' ? 'bg-fuchsia-900/80 border-fuchsia-500/50 hover:bg-fuchsia-800' : 'bg-gray-900/80 border-white/10 hover:bg-gray-800'
+          }`}
+          title={videoSource === 'camera' ? "Switch to Screen Share" : "Switch to Camera"}
+        >
+          {videoSource === 'camera' ? <Video size={20} className="text-gray-300" /> : <Monitor size={20} className="text-fuchsia-300" />}
+          <span className={`text-xs font-medium tracking-wide uppercase hidden sm:inline ${videoSource === 'screen' ? 'text-fuchsia-300' : 'text-gray-300'}`}>
+            {videoSource === 'camera' ? 'Camera' : 'Screen Share'}
+          </span>
+        </button>
+      </div>
+
+      <div className="absolute top-6 right-6 z-20 flex items-center gap-2">
+        <PWAInstallButton />
         <button
           onClick={() => setShowTranscript(!showTranscript)}
           className="p-3 rounded-full bg-gray-900/80 hover:bg-gray-800 border border-white/10 transition-colors shadow-lg flex items-center justify-center gap-2"
@@ -436,11 +470,13 @@ export default function App() {
 
       <div className="absolute bottom-6 left-6 z-20">
         <div className={`relative overflow-hidden rounded-2xl border transition-all duration-700 ${isActive ? 'w-24 h-32 border-white/20 shadow-[0_0_20px_rgba(255,255,255,0.1)]' : 'w-0 h-0 border-transparent opacity-0'}`}>
-          <video ref={videoRef} autoPlay playsInline muted className="absolute inset-0 w-full h-full object-cover transform scale-x-[-1]" />
+          <video ref={videoRef} autoPlay playsInline muted className={`absolute inset-0 w-full h-full object-cover ${videoSource === 'camera' ? 'transform scale-x-[-1]' : ''}`} />
           <canvas ref={canvasRef} className="hidden" />
           {isActive && (
              <div className="absolute inset-0 bg-gradient-to-t from-black/60 to-transparent flex items-end p-2">
-                <span className="text-[9px] uppercase tracking-wider font-medium text-white/90">Vision Active</span>
+                <span className="text-[9px] uppercase tracking-wider font-medium text-white/90">
+                  {videoSource === 'camera' ? 'Vision Active' : 'Screen Shared'}
+                </span>
              </div>
           )}
         </div>
@@ -515,6 +551,8 @@ export default function App() {
           </motion.div>
         )}
       </AnimatePresence>
+
+      <OfflineIndicator />
     </div>
   );
 }
