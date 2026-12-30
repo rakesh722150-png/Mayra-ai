@@ -169,28 +169,59 @@ function formatReadableName(id: string): string {
 
 // --- Live model filtering & capability inference (no hardcoded model lists) ---
 
-function filterAndMapGeminiModels(rawModels: any[]): ServerModelInfo[] {
+export interface FetchModelsResult {
+  models: ServerModelInfo[];
+  rawCount: number;
+  apiError?: string;
+}
+
+export function normalizeModelId(raw: string): string {
+  return raw.trim().replace(/^models\//i, "").trim();
+}
+
+function getGeminiSupportedMethods(m: any): string[] {
+  const candidates = Array.isArray(m?.supportedGenerationMethods)
+    ? m.supportedGenerationMethods
+    : Array.isArray(m?.supportedActions)
+      ? m.supportedActions
+      : [];
+  return candidates
+    .filter((entry: unknown): entry is string => typeof entry === "string")
+    .map((entry: string) => entry.trim().toLowerCase());
+}
+
+export function filterAndMapGeminiModels(rawModels: any[]): ServerModelInfo[] {
   const nonChatPattern = /(embedding|aqa|imagen|veo|lyria|(-|\b)tts\b|whisper|transcribe-only|robotics|computer-use)/i;
+  const seen = new Set<string>();
   const models: ServerModelInfo[] = [];
 
   for (const m of rawModels) {
-    if (!m || typeof m.name !== "string") continue;
-    const id = m.name.replace(/^models\//, "");
+    if (!m || typeof m !== "object") continue;
+    const rawName = typeof m.name === "string" ? m.name : typeof m.id === "string" ? m.id : "";
+    if (!rawName) continue;
+    const id = normalizeModelId(rawName);
     if (!isValidModelId(id)) continue;
+    if (seen.has(id)) continue;
     if (nonChatPattern.test(id)) continue;
 
-    const methods: string[] = Array.isArray(m.supportedGenerationMethods) ? m.supportedGenerationMethods : [];
-    const supportsLive = methods.includes("bidiGenerateContent");
-    const supportsGenerate = methods.includes("generateContent");
+    const methods = getGeminiSupportedMethods(m);
+    const supportsLive = methods.includes("bidigeneratecontent");
+    const supportsGenerate = methods.includes("generatecontent");
     if (!supportsLive && !supportsGenerate) continue;
 
     const isTinyTextOnly = /gemma-\d+-(1b|2b)/i.test(id);
     const isAudioOnly = /(native-audio|transcribe)/i.test(id) && !supportsLive;
     const supportsVision = !isTinyTextOnly && !isAudioOnly && !/tts/i.test(id);
 
+    seen.add(id);
     models.push({
       id,
-      name: typeof m.displayName === "string" && m.displayName.trim() ? m.displayName.trim() : formatReadableName(id),
+      name:
+        typeof m.displayName === "string" && m.displayName.trim()
+          ? m.displayName.trim()
+          : typeof m.display_name === "string" && m.display_name.trim()
+            ? m.display_name.trim()
+            : formatReadableName(id),
       provider: "gemini",
       supportsVision,
       supportsLive,
@@ -203,16 +234,25 @@ function filterAndMapGeminiModels(rawModels: any[]): ServerModelInfo[] {
   });
 }
 
-function filterAndMapAnthropicModels(rawModels: any[]): ServerModelInfo[] {
+export function filterAndMapAnthropicModels(rawModels: any[]): ServerModelInfo[] {
+  const seen = new Set<string>();
   const models: ServerModelInfo[] = [];
   for (const m of rawModels) {
-    if (!m || typeof m.id !== "string") continue;
-    const id = m.id.trim();
-    if (!isValidModelId(id)) continue;
+    if (!m || typeof m !== "object") continue;
+    const rawId = typeof m.id === "string" ? m.id : typeof m.name === "string" ? m.name : "";
+    if (!rawId) continue;
+    const id = normalizeModelId(rawId);
+    if (!isValidModelId(id) || seen.has(id)) continue;
     if (/embed/i.test(id)) continue;
+    seen.add(id);
     models.push({
       id,
-      name: typeof m.display_name === "string" && m.display_name.trim() ? m.display_name.trim() : formatReadableName(id),
+      name:
+        typeof m.display_name === "string" && m.display_name.trim()
+          ? m.display_name.trim()
+          : typeof m.displayName === "string" && m.displayName.trim()
+            ? m.displayName.trim()
+            : formatReadableName(id),
       provider: "anthropic",
       supportsVision: true,
       supportsLive: false,
@@ -221,20 +261,24 @@ function filterAndMapAnthropicModels(rawModels: any[]): ServerModelInfo[] {
   return models;
 }
 
-function filterAndMapOpenAIModels(rawModels: any[]): ServerModelInfo[] {
+export function filterAndMapOpenAIModels(rawModels: any[]): ServerModelInfo[] {
   const nonChatPattern =
     /(embedding|whisper|tts|dall-e|gpt-image|moderation|babbage|davinci|ada|curie|instruct|realtime|transcribe|audio-preview|sora|search-preview|codex-mini|computer-use|image-edit)/i;
   const chatFamilyPattern = /^(gpt-|o\d|chatgpt-)/i;
   const textOnlyOpenAIPattern = /^(gpt-3\.5|o1-mini|o1-preview|o3-mini)/i;
 
+  const seen = new Set<string>();
   const models: ServerModelInfo[] = [];
   for (const m of rawModels) {
-    if (!m || typeof m.id !== "string") continue;
-    const id = m.id.trim();
-    if (!isValidModelId(id)) continue;
+    if (!m || typeof m !== "object") continue;
+    const rawId = typeof m.id === "string" ? m.id : typeof m.name === "string" ? m.name : "";
+    if (!rawId) continue;
+    const id = normalizeModelId(rawId);
+    if (!isValidModelId(id) || seen.has(id)) continue;
     if (!chatFamilyPattern.test(id)) continue;
     if (nonChatPattern.test(id)) continue;
 
+    seen.add(id);
     const supportsVision = !textOnlyOpenAIPattern.test(id);
     models.push({
       id,
@@ -248,13 +292,17 @@ function filterAndMapOpenAIModels(rawModels: any[]): ServerModelInfo[] {
   return models.sort((a, b) => a.id.localeCompare(b.id));
 }
 
-function filterAndMapDeepSeekModels(rawModels: any[]): ServerModelInfo[] {
+export function filterAndMapDeepSeekModels(rawModels: any[]): ServerModelInfo[] {
+  const seen = new Set<string>();
   const models: ServerModelInfo[] = [];
   for (const m of rawModels) {
-    if (!m || typeof m.id !== "string") continue;
-    const id = m.id.trim();
-    if (!isValidModelId(id)) continue;
+    if (!m || typeof m !== "object") continue;
+    const rawId = typeof m.id === "string" ? m.id : typeof m.name === "string" ? m.name : "";
+    if (!rawId) continue;
+    const id = normalizeModelId(rawId);
+    if (!isValidModelId(id) || seen.has(id)) continue;
     if (/embed/i.test(id)) continue;
+    seen.add(id);
     const supportsVision = /(vl|vision)/i.test(id);
     models.push({
       id,
@@ -267,13 +315,30 @@ function filterAndMapDeepSeekModels(rawModels: any[]): ServerModelInfo[] {
   return models.sort((a, b) => a.id.localeCompare(b.id));
 }
 
-export async function fetchProviderModels(provider: ProviderId, apiKey: string): Promise<ServerModelInfo[]> {
+function extractRawModelsArray(data: any): any[] {
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data?.models)) return data.models;
+  if (Array.isArray(data?.data)) return data.data;
+  return [];
+}
+
+function extractEmbeddedError(data: any): string {
+  if (!data || typeof data !== "object") return "";
+  if (data.error) return extractUpstreamErrorMessage(data);
+  return "";
+}
+
+export async function fetchProviderModelsWithMeta(provider: ProviderId, apiKey: string): Promise<FetchModelsResult> {
+  const MAX_PAGES = 20;
   let result: { ok: boolean; status: number; data: any };
 
   if (provider === "gemini") {
     const collected: any[] = [];
+    const seenTokens = new Set<string>();
     let pageToken = "";
-    for (let page = 0; page < 4; page++) {
+    let lastError = "";
+
+    for (let page = 0; page < MAX_PAGES; page++) {
       const url = pageToken
         ? `https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&pageToken=${encodeURIComponent(pageToken)}`
         : "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100";
@@ -284,30 +349,73 @@ export async function fetchProviderModels(provider: ProviderId, apiKey: string):
       if (!result.ok) {
         throw normalizeProviderError(provider, result.status, extractUpstreamErrorMessage(result.data));
       }
-      if (Array.isArray(result.data?.models)) {
-        collected.push(...result.data.models);
+      const embeddedErr = extractEmbeddedError(result.data);
+      if (embeddedErr) {
+        if (collected.length === 0) {
+          throw normalizeProviderError(provider, undefined, embeddedErr);
+        }
+        lastError = embeddedErr;
+        break;
       }
-      if (typeof result.data?.nextPageToken === "string" && result.data.nextPageToken) {
-        pageToken = result.data.nextPageToken;
+
+      collected.push(...extractRawModelsArray(result.data));
+
+      const nextToken =
+        typeof result.data?.nextPageToken === "string" && result.data.nextPageToken
+          ? result.data.nextPageToken
+          : typeof result.data?.next_page_token === "string" && result.data.next_page_token
+            ? result.data.next_page_token
+            : "";
+
+      if (nextToken && !seenTokens.has(nextToken)) {
+        seenTokens.add(nextToken);
+        pageToken = nextToken;
       } else {
         break;
       }
     }
-    return filterAndMapGeminiModels(collected);
+
+    const models = filterAndMapGeminiModels(collected);
+    return { models, rawCount: collected.length, ...(lastError ? { apiError: lastError } : {}) };
   }
 
   if (provider === "anthropic") {
-    result = await safeJsonFetch("https://api.anthropic.com/v1/models?limit=100", {
-      method: "GET",
-      headers: {
-        "x-api-key": apiKey,
-        "anthropic-version": "2023-06-01",
-      },
-    });
-    if (!result.ok) {
-      throw normalizeProviderError(provider, result.status, extractUpstreamErrorMessage(result.data));
+    const collected: any[] = [];
+    const seenCursors = new Set<string>();
+    let afterId = "";
+
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const url = afterId
+        ? `https://api.anthropic.com/v1/models?limit=100&after_id=${encodeURIComponent(afterId)}`
+        : "https://api.anthropic.com/v1/models?limit=100";
+      result = await safeJsonFetch(url, {
+        method: "GET",
+        headers: {
+          "x-api-key": apiKey,
+          "anthropic-version": "2023-06-01",
+        },
+      });
+      if (!result.ok) {
+        throw normalizeProviderError(provider, result.status, extractUpstreamErrorMessage(result.data));
+      }
+      const embeddedErr = extractEmbeddedError(result.data);
+      if (embeddedErr && collected.length === 0) {
+        throw normalizeProviderError(provider, undefined, embeddedErr);
+      }
+
+      collected.push(...extractRawModelsArray(result.data));
+
+      const hasMore = Boolean(result.data?.has_more);
+      const lastId = typeof result.data?.last_id === "string" ? result.data.last_id : "";
+      if (hasMore && lastId && !seenCursors.has(lastId)) {
+        seenCursors.add(lastId);
+        afterId = lastId;
+      } else {
+        break;
+      }
     }
-    return filterAndMapAnthropicModels(Array.isArray(result.data?.data) ? result.data.data : []);
+
+    return { models: filterAndMapAnthropicModels(collected), rawCount: collected.length };
   }
 
   if (provider === "openai") {
@@ -318,7 +426,12 @@ export async function fetchProviderModels(provider: ProviderId, apiKey: string):
     if (!result.ok) {
       throw normalizeProviderError(provider, result.status, extractUpstreamErrorMessage(result.data));
     }
-    return filterAndMapOpenAIModels(Array.isArray(result.data?.data) ? result.data.data : []);
+    const embeddedErr = extractEmbeddedError(result.data);
+    if (embeddedErr) {
+      throw normalizeProviderError(provider, undefined, embeddedErr);
+    }
+    const collected = extractRawModelsArray(result.data);
+    return { models: filterAndMapOpenAIModels(collected), rawCount: collected.length };
   }
 
   // deepseek
@@ -329,7 +442,17 @@ export async function fetchProviderModels(provider: ProviderId, apiKey: string):
   if (!result.ok) {
     throw normalizeProviderError(provider, result.status, extractUpstreamErrorMessage(result.data));
   }
-  return filterAndMapDeepSeekModels(Array.isArray(result.data?.data) ? result.data.data : []);
+  const embeddedErr = extractEmbeddedError(result.data);
+  if (embeddedErr) {
+    throw normalizeProviderError(provider, undefined, embeddedErr);
+  }
+  const collected = extractRawModelsArray(result.data);
+  return { models: filterAndMapDeepSeekModels(collected), rawCount: collected.length };
+}
+
+export async function fetchProviderModels(provider: ProviderId, apiKey: string): Promise<ServerModelInfo[]> {
+  const { models } = await fetchProviderModelsWithMeta(provider, apiKey);
+  return models;
 }
 
 async function callProviderChat(
@@ -367,7 +490,8 @@ async function callProviderChat(
       });
     }
 
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+    const cleanModel = normalizeModelId(model);
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`;
     const res = await safeJsonFetch(
       url,
       {
@@ -575,8 +699,12 @@ export async function handleListModels(req: Request, res: Response) {
     return;
   }
   try {
-    const models = await fetchProviderModels(provider, apiKey);
-    res.json({ models });
+    const result = await fetchProviderModelsWithMeta(provider, apiKey);
+    res.json({
+      models: result.models,
+      rawCount: result.rawCount,
+      ...(result.apiError ? { apiError: result.apiError } : {}),
+    });
   } catch (err) {
     sendError(res, provider, err);
   }
@@ -594,8 +722,13 @@ export async function handleTestKey(req: Request, res: Response) {
     return;
   }
   try {
-    const models = await fetchProviderModels(provider, apiKey);
-    res.json({ ok: true, modelCount: models.length });
+    const result = await fetchProviderModelsWithMeta(provider, apiKey);
+    res.json({
+      ok: true,
+      modelCount: result.models.length,
+      rawCount: result.rawCount,
+      ...(result.apiError ? { apiError: result.apiError } : {}),
+    });
   } catch (err) {
     sendError(res, provider, err);
   }
@@ -607,7 +740,8 @@ export async function handleChat(req: Request, res: Response) {
     res.status(400).json({ error: { code: "unknown", message: "Invalid provider." } });
     return;
   }
-  if (!isValidModelId(model)) {
+  const normalizedModel = typeof model === "string" ? normalizeModelId(model) : "";
+  if (!isValidModelId(normalizedModel)) {
     res.status(400).json({ error: { code: "model_not_found", message: "Invalid model identifier." } });
     return;
   }
@@ -641,7 +775,7 @@ export async function handleChat(req: Request, res: Response) {
     const text = await callProviderChat(
       provider,
       apiKey,
-      model,
+      normalizedModel,
       Array.isArray(history) ? history : [],
       validImage,
       safeSystem

@@ -1,4 +1,4 @@
-import { ImagePayload, LLMAdapter, Message, ModelInfo, ProviderId } from '../../types';
+import { ImagePayload, KeyTestResult, LLMAdapter, Message, ModelInfo, ModelListResult, ProviderId } from '../../types';
 import { geminiAdapter } from './geminiAdapter';
 import { anthropicAdapter } from './anthropicAdapter';
 import { openaiAdapter } from './openaiAdapter';
@@ -32,10 +32,14 @@ export async function listProviderModels(provider: ProviderId, apiKey: string): 
   return getAdapter(provider).listModels(apiKey);
 }
 
-export async function testProviderKey(
+export async function listProviderModelsWithMeta(
   provider: ProviderId,
   apiKey: string
-): Promise<{ ok: true; modelCount: number }> {
+): Promise<ModelListResult> {
+  return getAdapter(provider).listModelsWithMeta(apiKey);
+}
+
+export async function testProviderKey(provider: ProviderId, apiKey: string): Promise<KeyTestResult> {
   return getAdapter(provider).testKey(apiKey);
 }
 

@@ -96,10 +96,24 @@ export class ProviderError extends Error {
   }
 }
 
+export interface ModelListResult {
+  models: ModelInfo[];
+  rawCount: number;
+  apiError?: string;
+}
+
+export interface KeyTestResult {
+  ok: true;
+  modelCount: number;
+  rawCount: number;
+  apiError?: string;
+}
+
 export interface LLMAdapter {
   provider: ProviderId;
   listModels: (apiKey: string) => Promise<ModelInfo[]>;
-  testKey: (apiKey: string) => Promise<{ ok: true; modelCount: number }>;
+  listModelsWithMeta: (apiKey: string) => Promise<ModelListResult>;
+  testKey: (apiKey: string) => Promise<KeyTestResult>;
   sendMessage: (
     model: string,
     history: Message[],

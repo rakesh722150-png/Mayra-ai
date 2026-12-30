@@ -1,4 +1,4 @@
-import { ImagePayload, LLMAdapter, Message, ModelInfo, ProviderError, ProviderId } from '../../types';
+import { ImagePayload, KeyTestResult, LLMAdapter, Message, ModelInfo, ModelListResult, ProviderError, ProviderId } from '../../types';
 import { buildErrorMessage, toProviderError } from './errors';
 import { loadApiKeys } from '../storage';
 
@@ -49,13 +49,38 @@ async function proxyPost<T>(
 export function createProxyAdapter(provider: ProviderId): LLMAdapter {
   return {
     provider,
+    async listModelsWithMeta(apiKey: string): Promise<ModelListResult> {
+      const data = await proxyPost<{ models?: ModelInfo[]; rawCount?: number; apiError?: string }>(
+        provider,
+        '/api/llm/models',
+        apiKey,
+        {}
+      );
+      const models = Array.isArray(data?.models) ? data.models : [];
+      return {
+        models,
+        rawCount: typeof data?.rawCount === 'number' ? data.rawCount : models.length,
+        ...(typeof data?.apiError === 'string' && data.apiError ? { apiError: data.apiError } : {}),
+      };
+    },
     async listModels(apiKey: string): Promise<ModelInfo[]> {
       const data = await proxyPost<{ models?: ModelInfo[] }>(provider, '/api/llm/models', apiKey, {});
       return Array.isArray(data?.models) ? data.models : [];
     },
-    async testKey(apiKey: string): Promise<{ ok: true; modelCount: number }> {
-      const data = await proxyPost<{ ok: true; modelCount: number }>(provider, '/api/llm/test', apiKey, {});
-      return { ok: true, modelCount: typeof data?.modelCount === 'number' ? data.modelCount : 0 };
+    async testKey(apiKey: string): Promise<KeyTestResult> {
+      const data = await proxyPost<{ ok: true; modelCount: number; rawCount?: number; apiError?: string }>(
+        provider,
+        '/api/llm/test',
+        apiKey,
+        {}
+      );
+      const modelCount = typeof data?.modelCount === 'number' ? data.modelCount : 0;
+      return {
+        ok: true,
+        modelCount,
+        rawCount: typeof data?.rawCount === 'number' ? data.rawCount : modelCount,
+        ...(typeof data?.apiError === 'string' && data.apiError ? { apiError: data.apiError } : {}),
+      };
     },
     async sendMessage(
       model: string,
