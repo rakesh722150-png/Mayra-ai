@@ -145,19 +145,29 @@ function extractUpstreamErrorMessage(body: any): string {
   return "";
 }
 
-async function safeJsonFetch(url: string, init: RequestInit, timeoutMs = 25000): Promise<{ ok: boolean; status: number; data: any }> {
+function redactSecret(text: string, secret: string): string {
+  if (!text) return "";
+  if (!secret || secret.length < 4) return text;
+  return text.split(secret).join("[REDACTED]");
+}
+
+async function safeJsonFetch(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 25000
+): Promise<{ ok: boolean; status: number; data: any; rawText: string }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, { ...init, signal: controller.signal });
-    const text = await res.text();
+    const rawText = await res.text();
     let data: any = null;
     try {
-      data = text ? JSON.parse(text) : null;
+      data = rawText ? JSON.parse(rawText) : null;
     } catch {
-      data = text;
+      data = rawText;
     }
-    return { ok: res.ok, status: res.status, data };
+    return { ok: res.ok, status: res.status, data, rawText };
   } finally {
     clearTimeout(timer);
   }
@@ -173,40 +183,30 @@ export interface FetchModelsResult {
   models: ServerModelInfo[];
   rawCount: number;
   apiError?: string;
+  httpStatus?: number;
+  rawBody?: string;
 }
 
 export function normalizeModelId(raw: string): string {
   return raw.trim().replace(/^models\//i, "").trim();
 }
 
-function getGeminiSupportedMethods(m: any): string[] {
-  const candidates = Array.isArray(m?.supportedGenerationMethods)
-    ? m.supportedGenerationMethods
-    : Array.isArray(m?.supportedActions)
-      ? m.supportedActions
-      : [];
-  return candidates
-    .filter((entry: unknown): entry is string => typeof entry === "string")
-    .map((entry: string) => entry.trim().toLowerCase());
-}
-
 export function filterAndMapGeminiModels(rawModels: any[]): ServerModelInfo[] {
-  const nonChatPattern = /(embedding|aqa|imagen|veo|lyria|(-|\b)tts\b|whisper|transcribe-only|robotics|computer-use)/i;
   const seen = new Set<string>();
   const models: ServerModelInfo[] = [];
 
   for (const m of rawModels) {
     if (!m || typeof m !== "object") continue;
-    const rawName = typeof m.name === "string" ? m.name : typeof m.id === "string" ? m.id : "";
+    const rawName = typeof m.name === "string" ? m.name : "";
     if (!rawName) continue;
     const id = normalizeModelId(rawName);
-    if (!isValidModelId(id)) continue;
-    if (seen.has(id)) continue;
-    if (nonChatPattern.test(id)) continue;
+    if (!isValidModelId(id) || seen.has(id)) continue;
 
-    const methods = getGeminiSupportedMethods(m);
-    const supportsLive = methods.includes("bidigeneratecontent");
-    const supportsGenerate = methods.includes("generatecontent");
+    const methods = Array.isArray(m.supportedGenerationMethods)
+      ? m.supportedGenerationMethods.filter((entry: unknown): entry is string => typeof entry === "string")
+      : [];
+    const supportsLive = methods.includes("bidiGenerateContent");
+    const supportsGenerate = methods.includes("generateContent");
     if (!supportsLive && !supportsGenerate) continue;
 
     const isTinyTextOnly = /gemma-\d+-(1b|2b)/i.test(id);
@@ -216,12 +216,7 @@ export function filterAndMapGeminiModels(rawModels: any[]): ServerModelInfo[] {
     seen.add(id);
     models.push({
       id,
-      name:
-        typeof m.displayName === "string" && m.displayName.trim()
-          ? m.displayName.trim()
-          : typeof m.display_name === "string" && m.display_name.trim()
-            ? m.display_name.trim()
-            : formatReadableName(id),
+      name: typeof m.displayName === "string" && m.displayName.trim() ? m.displayName.trim() : formatReadableName(id),
       provider: "gemini",
       supportsVision,
       supportsLive,
@@ -232,6 +227,75 @@ export function filterAndMapGeminiModels(rawModels: any[]): ServerModelInfo[] {
     if (a.supportsLive !== b.supportsLive) return a.supportsLive ? -1 : 1;
     return a.name.localeCompare(b.name);
   });
+}
+
+export async function fetchGeminiModelsDirect(apiKey: string): Promise<FetchModelsResult> {
+  const collected: any[] = [];
+  const seenTokens = new Set<string>();
+  let pageToken = "";
+  let lastStatus = 200;
+  let lastBody = "";
+
+  for (let page = 0; page < 20; page++) {
+    const url = pageToken
+      ? `https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000&pageToken=${encodeURIComponent(pageToken)}`
+      : "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000";
+
+    // Send ONLY x-goog-api-key header (no Authorization header, never env key)
+    const headers: Record<string, string> = {
+      "x-goog-api-key": apiKey,
+    };
+
+    const result = await safeJsonFetch(url, { method: "GET", headers });
+    lastStatus = result.status;
+    const safeBody = redactSecret(result.rawText, apiKey).slice(0, 800);
+    lastBody = safeBody;
+
+    if (!result.ok) {
+      const normalized = normalizeProviderError(
+        "gemini",
+        result.status,
+        redactSecret(extractUpstreamErrorMessage(result.data), apiKey)
+      );
+      throw {
+        code: normalized.code,
+        status: result.status,
+        message: `${normalized.message} (HTTP ${result.status})`,
+        rawBody: safeBody || "(empty response body)",
+      };
+    }
+
+    if (!result.data || typeof result.data !== "object" || !Array.isArray(result.data.models)) {
+      throw {
+        code: "unknown",
+        status: result.status,
+        message: `Gemini API response is missing the "models" array (HTTP ${result.status}).`,
+        rawBody: safeBody || "(empty response body)",
+      };
+    }
+
+    collected.push(...result.data.models);
+
+    const nextToken =
+      typeof result.data.nextPageToken === "string" && result.data.nextPageToken.trim()
+        ? result.data.nextPageToken.trim()
+        : "";
+
+    if (nextToken && !seenTokens.has(nextToken)) {
+      seenTokens.add(nextToken);
+      pageToken = nextToken;
+    } else {
+      break;
+    }
+  }
+
+  const models = filterAndMapGeminiModels(collected);
+  return {
+    models,
+    rawCount: collected.length,
+    httpStatus: lastStatus,
+    ...(models.length === 0 ? { rawBody: lastBody || "(empty response body)" } : {}),
+  };
 }
 
 export function filterAndMapAnthropicModels(rawModels: any[]): ServerModelInfo[] {
@@ -330,53 +394,10 @@ function extractEmbeddedError(data: any): string {
 
 export async function fetchProviderModelsWithMeta(provider: ProviderId, apiKey: string): Promise<FetchModelsResult> {
   const MAX_PAGES = 20;
-  let result: { ok: boolean; status: number; data: any };
+  let result: { ok: boolean; status: number; data: any; rawText: string };
 
   if (provider === "gemini") {
-    const collected: any[] = [];
-    const seenTokens = new Set<string>();
-    let pageToken = "";
-    let lastError = "";
-
-    for (let page = 0; page < MAX_PAGES; page++) {
-      const url = pageToken
-        ? `https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&pageToken=${encodeURIComponent(pageToken)}`
-        : "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100";
-      result = await safeJsonFetch(url, {
-        method: "GET",
-        headers: { "x-goog-api-key": apiKey },
-      });
-      if (!result.ok) {
-        throw normalizeProviderError(provider, result.status, extractUpstreamErrorMessage(result.data));
-      }
-      const embeddedErr = extractEmbeddedError(result.data);
-      if (embeddedErr) {
-        if (collected.length === 0) {
-          throw normalizeProviderError(provider, undefined, embeddedErr);
-        }
-        lastError = embeddedErr;
-        break;
-      }
-
-      collected.push(...extractRawModelsArray(result.data));
-
-      const nextToken =
-        typeof result.data?.nextPageToken === "string" && result.data.nextPageToken
-          ? result.data.nextPageToken
-          : typeof result.data?.next_page_token === "string" && result.data.next_page_token
-            ? result.data.next_page_token
-            : "";
-
-      if (nextToken && !seenTokens.has(nextToken)) {
-        seenTokens.add(nextToken);
-        pageToken = nextToken;
-      } else {
-        break;
-      }
-    }
-
-    const models = filterAndMapGeminiModels(collected);
-    return { models, rawCount: collected.length, ...(lastError ? { apiError: lastError } : {}) };
+    return fetchGeminiModelsDirect(apiKey);
   }
 
   if (provider === "anthropic") {
@@ -679,8 +700,16 @@ function getApiKeyFromHeader(req: Request): string {
 
 function sendError(res: Response, provider: ProviderId, err: any) {
   if (err && typeof err === "object" && typeof err.code === "string" && typeof err.message === "string") {
-    const status = typeof err.status === "number" ? err.status : 500;
-    res.status(status).json({ error: { code: err.code, message: err.message, status } });
+    const upstreamStatus = typeof err.status === "number" ? err.status : 500;
+    const responseStatus = upstreamStatus >= 400 ? upstreamStatus : 502;
+    res.status(responseStatus).json({
+      error: {
+        code: err.code,
+        message: err.message,
+        status: upstreamStatus,
+        ...(typeof err.rawBody === "string" && err.rawBody ? { rawBody: err.rawBody } : {}),
+      },
+    });
     return;
   }
   const normalized = normalizeProviderError(provider, undefined, err instanceof Error ? err.message : undefined);
@@ -703,7 +732,9 @@ export async function handleListModels(req: Request, res: Response) {
     res.json({
       models: result.models,
       rawCount: result.rawCount,
+      ...(typeof result.httpStatus === "number" ? { httpStatus: result.httpStatus } : {}),
       ...(result.apiError ? { apiError: result.apiError } : {}),
+      ...(result.rawBody ? { rawBody: result.rawBody } : {}),
     });
   } catch (err) {
     sendError(res, provider, err);
@@ -727,7 +758,9 @@ export async function handleTestKey(req: Request, res: Response) {
       ok: true,
       modelCount: result.models.length,
       rawCount: result.rawCount,
+      ...(typeof result.httpStatus === "number" ? { httpStatus: result.httpStatus } : {}),
       ...(result.apiError ? { apiError: result.apiError } : {}),
+      ...(result.rawBody ? { rawBody: result.rawBody } : {}),
     });
   } catch (err) {
     sendError(res, provider, err);

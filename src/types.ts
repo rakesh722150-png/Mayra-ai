@@ -80,33 +80,46 @@ export interface SerializedProviderError {
   code: ProviderErrorCode;
   message: string;
   status?: number;
+  rawBody?: string;
 }
 
 export class ProviderError extends Error {
   code: ProviderErrorCode;
   status?: number;
   provider: ProviderId;
+  rawBody?: string;
 
-  constructor(provider: ProviderId, code: ProviderErrorCode, message: string, status?: number) {
+  constructor(
+    provider: ProviderId,
+    code: ProviderErrorCode,
+    message: string,
+    status?: number,
+    rawBody?: string
+  ) {
     super(message);
     this.name = 'ProviderError';
     this.provider = provider;
     this.code = code;
     this.status = status;
+    this.rawBody = rawBody;
   }
 }
 
 export interface ModelListResult {
   models: ModelInfo[];
   rawCount: number;
+  httpStatus?: number;
   apiError?: string;
+  rawBody?: string;
 }
 
 export interface KeyTestResult {
   ok: true;
   modelCount: number;
   rawCount: number;
+  httpStatus?: number;
   apiError?: string;
+  rawBody?: string;
 }
 
 export interface LLMAdapter {

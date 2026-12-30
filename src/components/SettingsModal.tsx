@@ -99,6 +99,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setStatuses((prev) => ({ ...prev, [provider]: status }));
   };
 
+  const formatErrorMessage = (err: unknown, fallback: string) => {
+    if (err instanceof ProviderError) {
+      const parts = [err.message];
+      if (err.rawBody) parts.push(`\n${err.rawBody}`);
+      return parts.join('');
+    }
+    return fallback;
+  };
+
+  const formatEmptyModelsMessage = (
+    prefix: string,
+    rawCount: number,
+    httpStatus?: number,
+    apiError?: string,
+    rawBody?: string
+  ) => {
+    const statusText = typeof httpStatus === 'number' ? ` (HTTP ${httpStatus})` : '';
+    const detail = apiError ? `: ${apiError}` : '';
+    const body = rawBody ? `\n${rawBody}` : '';
+    return `${prefix}${rawCount} raw model${rawCount === 1 ? '' : 's'} returned${statusText}${detail}${body}`;
+  };
+
   const handleSave = async (provider: ProviderId) => {
     const key = drafts[provider].trim();
     if (!key) {
@@ -108,12 +130,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setStatus(provider, { kind: 'loading', message: 'Saving and fetching live models...' });
     try {
       await onSaveKey(provider, key);
-      const { models, rawCount, apiError } = await listProviderModelsWithMeta(provider, key);
+      const { models, rawCount, httpStatus, apiError, rawBody } = await listProviderModelsWithMeta(provider, key);
       onModelsFetched(provider, models);
       if (models.length === 0) {
         setStatus(provider, {
           kind: 'error',
-          message: `Key saved, but 0 chat-capable models found (${rawCount} raw model${rawCount === 1 ? '' : 's'} returned)${apiError ? `: ${apiError}` : '.'}`,
+          message: formatEmptyModelsMessage(
+            'Key saved, but 0 chat-capable models found — ',
+            rawCount,
+            httpStatus,
+            apiError,
+            rawBody
+          ),
         });
       } else {
         setStatus(provider, {
@@ -122,11 +150,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         });
       }
     } catch (err) {
-      const message =
-        err instanceof ProviderError
-          ? err.message
-          : 'Network error while fetching models. Please try again.';
-      setStatus(provider, { kind: 'error', message });
+      setStatus(provider, {
+        kind: 'error',
+        message: formatErrorMessage(err, 'Network error while fetching models. Please try again.'),
+      });
     }
   };
 
@@ -142,7 +169,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       if (result.modelCount === 0) {
         setStatus(provider, {
           kind: 'error',
-          message: `Key responded, but 0 chat-capable models found (${result.rawCount} raw model${result.rawCount === 1 ? '' : 's'} returned)${result.apiError ? `: ${result.apiError}` : '.'}`,
+          message: formatEmptyModelsMessage(
+            'Key responded, but 0 chat-capable models found — ',
+            result.rawCount,
+            result.httpStatus,
+            result.apiError,
+            result.rawBody
+          ),
         });
       } else {
         setStatus(provider, {
@@ -151,11 +184,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         });
       }
     } catch (err) {
-      const message =
-        err instanceof ProviderError
-          ? err.message
-          : 'Network error while testing key. Please try again.';
-      setStatus(provider, { kind: 'error', message });
+      setStatus(provider, {
+        kind: 'error',
+        message: formatErrorMessage(err, 'Network error while testing key. Please try again.'),
+      });
     }
   };
 
@@ -164,12 +196,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (!key) return;
     setStatus(provider, { kind: 'loading', message: 'Refreshing models...' });
     try {
-      const { models, rawCount, apiError } = await listProviderModelsWithMeta(provider, key);
+      const { models, rawCount, httpStatus, apiError, rawBody } = await listProviderModelsWithMeta(provider, key);
       onModelsFetched(provider, models);
       if (models.length === 0) {
         setStatus(provider, {
           kind: 'error',
-          message: `0 chat-capable models found (${rawCount} raw model${rawCount === 1 ? '' : 's'} returned)${apiError ? `: ${apiError}` : '.'}`,
+          message: formatEmptyModelsMessage(
+            '0 chat-capable models found — ',
+            rawCount,
+            httpStatus,
+            apiError,
+            rawBody
+          ),
         });
       } else {
         setStatus(provider, {
@@ -178,11 +216,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         });
       }
     } catch (err) {
-      const message =
-        err instanceof ProviderError
-          ? err.message
-          : 'Network error while refreshing models.';
-      setStatus(provider, { kind: 'error', message });
+      setStatus(provider, {
+        kind: 'error',
+        message: formatErrorMessage(err, 'Network error while refreshing models.'),
+      });
     }
   };
 
@@ -366,7 +403,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           {status.kind === 'error' && (
                             <AlertCircle size={13} className="shrink-0 mt-0.5" />
                           )}
-                          <span>{status.message}</span>
+                          <span className="whitespace-pre-wrap break-words min-w-0 flex-1">{status.message}</span>
                         </div>
                       )}
                     </div>

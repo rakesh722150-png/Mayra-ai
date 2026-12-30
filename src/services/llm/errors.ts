@@ -26,7 +26,8 @@ export function toProviderError(
   if (payload?.error && typeof payload.error === 'object' && payload.error.code) {
     const code = payload.error.code;
     const message = payload.error.message || buildErrorMessage(provider, code);
-    return new ProviderError(provider, code, message, payload.error.status ?? status);
+    const rawBody = typeof payload.error.rawBody === 'string' ? payload.error.rawBody : undefined;
+    return new ProviderError(provider, code, message, payload.error.status ?? status, rawBody);
   }
   const detail = typeof payload?.error === 'string' ? payload.error : undefined;
   if (status === 401 || status === 403) {

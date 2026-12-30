@@ -39,8 +39,8 @@ async function proxyPost<T>(
     json = null;
   }
 
-  if (!res.ok) {
-    throw toProviderError(provider, res.status, json ?? undefined);
+  if (!res.ok || json?.error) {
+    throw toProviderError(provider, json?.error?.status ?? res.status, json ?? undefined);
   }
 
   return json as T;
@@ -50,17 +50,20 @@ export function createProxyAdapter(provider: ProviderId): LLMAdapter {
   return {
     provider,
     async listModelsWithMeta(apiKey: string): Promise<ModelListResult> {
-      const data = await proxyPost<{ models?: ModelInfo[]; rawCount?: number; apiError?: string }>(
-        provider,
-        '/api/llm/models',
-        apiKey,
-        {}
-      );
+      const data = await proxyPost<{
+        models?: ModelInfo[];
+        rawCount?: number;
+        httpStatus?: number;
+        apiError?: string;
+        rawBody?: string;
+      }>(provider, '/api/llm/models', apiKey, {});
       const models = Array.isArray(data?.models) ? data.models : [];
       return {
         models,
         rawCount: typeof data?.rawCount === 'number' ? data.rawCount : models.length,
+        ...(typeof data?.httpStatus === 'number' ? { httpStatus: data.httpStatus } : {}),
         ...(typeof data?.apiError === 'string' && data.apiError ? { apiError: data.apiError } : {}),
+        ...(typeof data?.rawBody === 'string' && data.rawBody ? { rawBody: data.rawBody } : {}),
       };
     },
     async listModels(apiKey: string): Promise<ModelInfo[]> {
@@ -68,18 +71,22 @@ export function createProxyAdapter(provider: ProviderId): LLMAdapter {
       return Array.isArray(data?.models) ? data.models : [];
     },
     async testKey(apiKey: string): Promise<KeyTestResult> {
-      const data = await proxyPost<{ ok: true; modelCount: number; rawCount?: number; apiError?: string }>(
-        provider,
-        '/api/llm/test',
-        apiKey,
-        {}
-      );
+      const data = await proxyPost<{
+        ok: true;
+        modelCount: number;
+        rawCount?: number;
+        httpStatus?: number;
+        apiError?: string;
+        rawBody?: string;
+      }>(provider, '/api/llm/test', apiKey, {});
       const modelCount = typeof data?.modelCount === 'number' ? data.modelCount : 0;
       return {
         ok: true,
         modelCount,
         rawCount: typeof data?.rawCount === 'number' ? data.rawCount : modelCount,
+        ...(typeof data?.httpStatus === 'number' ? { httpStatus: data.httpStatus } : {}),
         ...(typeof data?.apiError === 'string' && data.apiError ? { apiError: data.apiError } : {}),
+        ...(typeof data?.rawBody === 'string' && data.rawBody ? { rawBody: data.rawBody } : {}),
       };
     },
     async sendMessage(
