@@ -1,0 +1,110 @@
+name: Build Android APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies
+        run: npm ci || npm install
+
+      - name: Install Capacitor Android tooling
+        run: npm install --no-save @capacitor/core@^7 @capacitor/cli@^7 @capacitor/android@^7
+
+      - name: Build web app
+        run: npx vite build
+
+      - name: Configure deployed backend URL (optional)
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const url = (process.env.APP_URL || "").trim();
+            if (!url) {
+              console.log("APP_URL repository variable not set; bundling local dist/ assets.");
+              process.exit(0);
+            }
+            const cfgPath = "capacitor.config.json";
+            const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+            cfg.server = {
+              ...(cfg.server || {}),
+              url,
+              cleartext: false,
+            };
+            fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + "\n");
+            console.log("Configured Capacitor server.url from APP_URL.");
+          '
+
+      - name: Add Android platform
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+
+      - name: Ensure voice and camera permissions in AndroidManifest.xml
+        run: |
+          node -e '
+            const fs = require("fs");
+            const manifestPath = "android/app/src/main/AndroidManifest.xml";
+            let xml = fs.readFileSync(manifestPath, "utf8");
+            const entries = [
+              "<uses-permission android:name=\"android.permission.INTERNET\" />",
+              "<uses-permission android:name=\"android.permission.RECORD_AUDIO\" />",
+              "<uses-permission android:name=\"android.permission.CAMERA\" />",
+              "<uses-permission android:name=\"android.permission.MODIFY_AUDIO_SETTINGS\" />",
+              "<uses-permission android:name=\"android.permission.WAKE_LOCK\" />",
+              "<uses-feature android:name=\"android.hardware.camera\" android:required=\"false\" />",
+              "<uses-feature android:name=\"android.hardware.microphone\" android:required=\"false\" />",
+            ];
+            const toInsert = entries.filter((line) => !xml.includes(line));
+            if (toInsert.length > 0) {
+              xml = xml.replace(
+                "</manifest>",
+                "    " + toInsert.join("\n    ") + "\n</manifest>"
+              );
+              fs.writeFileSync(manifestPath, xml, "utf8");
+              console.log("Added " + toInsert.length + " Android manifest entries.");
+            }
+          '
+
+      - name: Sync Capacitor Android project
+        run: npx cap sync android
+
+      - name: Build debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mayra-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

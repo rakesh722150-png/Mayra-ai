@@ -1,0 +1,8 @@
+{
+  "appId": "com.mayra.assistant",
+  "appName": "Mayra",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  }
+}
